@@ -188,35 +188,17 @@ Track the same neurons across recording days.
 
 ### Installation
 
+The [official Python package](https://github.com/EnnyvanBeest/UnitMatch/tree/main/UnitMatchPy)
+is `UnitMatchPy`. Do not install the unrelated `unitmatch` package from PyPI.
+
 ```bash
-pip install unitmatch
-# Or from source
-git clone https://github.com/EnnyvanBeest/UnitMatch.git
+pip install UnitMatchPy
 ```
 
 ### Usage
 
-```python
-# After running Bombcell on multiple sessions
-session_folders = [
-    '/path/to/session1/kilosort/',
-    '/path/to/session2/kilosort/',
-    '/path/to/session3/kilosort/',
-]
-
-from unitmatch import UnitMatch
-
-# Run UnitMatch
-um = UnitMatch(session_folders)
-um.run()
-
-# Get matching results
-matches = um.get_matches()
-# Returns DataFrame with unit IDs matched across sessions
-
-# Assign unique IDs
-unique_ids = um.get_unique_ids()
-```
+The [official UnitMatchPy notebook](https://github.com/EnnyvanBeest/UnitMatch/blob/main/UnitMatchPy/Demo%20Notebooks/UMPy_example.ipynb)
+shows how to match units across sessions using per-unit waveforms and channel positions.
 
 ### Integration with Workflow
 
@@ -235,9 +217,7 @@ labels1 = bc.run_bombcell('session1/ks4/', raw1_path)
 sorting2 = si.run_sorter('kilosort4', rec2, output_folder='session2/ks4/')
 labels2 = bc.run_bombcell('session2/ks4/', raw2_path)
 
-# Track units across sessions
-um = UnitMatch(['session1/ks4/', 'session2/ks4/'])
-matches = um.get_matches()
+# For step 3, follow the UnitMatchPy notebook linked above.
 ```
 
 ## Semi-Automated Workflow
