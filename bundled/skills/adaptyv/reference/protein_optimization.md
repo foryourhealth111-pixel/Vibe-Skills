@@ -106,11 +106,10 @@ print(f"Solubility score: {result['score']}")
 
 **Method:** Deep learning model incorporating sequence and structural features.
 
-**Usage:**
-```python
-# Install: uv pip install soluprot
-from soluprot import predict_solubility
+SoluProt is a web service. Do not install `soluprot` from PyPI.
+The pseudocode in this guide uses `predict_solubility` as a placeholder.
 
+```text
 def screen_variants_soluprot(sequences):
     """Screen multiple sequences for solubility"""
     results = []
@@ -150,11 +149,11 @@ soluble_variants = [r for r in results if r['predicted_soluble']]
 
 **Method:** Graph neural network that suggests mutations to increase solubility.
 
-**Usage:**
-```python
-# Install: uv pip install soluble-mpnn
-from soluble_mpnn import optimize_sequence
+SolubleMPNN refers to model weights for ProteinMPNN.
+Do not install `soluble-mpnn` from PyPI.
+The pseudocode in this guide uses `optimize_sequence` as a placeholder.
 
+```text
 def optimize_for_solubility(sequence, structure_pdb=None):
     """
     Redesign sequence for improved solubility
