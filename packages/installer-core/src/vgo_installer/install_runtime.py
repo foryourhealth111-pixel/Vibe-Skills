@@ -73,19 +73,137 @@ def attach_local_catalog_descriptor(repo_root: Path, packaging: dict) -> dict:
     return enriched
 
 
-ledger_state = {
-    "created_paths": set(),
-    "owned_tree_roots": set(),
-    "managed_json_paths": set(),
-    "merged_files": {},
-    "template_generated": set(),
-    "host_visible_entry_paths": [],
-    "runtime_roots": set(),
-    "compatibility_roots": set(),
-    "sidecar_roots": set(),
-    "config_rollbacks": [],
-    "legacy_cleanup_candidates": set(),
-}
+class InstallLedgerRecorder:
+    """Ownership ledger state scoped to a single install run."""
+
+    def __init__(self) -> None:
+        self._state = MaterializationLedgerState()
+
+    @property
+    def created_paths(self) -> set[Path | str]:
+        return self._state.created_paths
+
+    def track_created_path(self, path: Path | str) -> None:
+        try:
+            resolved = Path(path).resolve()
+        except FileNotFoundError:
+            resolved = Path(path)
+        self._state.created_paths.add(str(resolved))
+
+    def record_owned_tree_root(self, path: Path | str) -> None:
+        try:
+            resolved = Path(path).resolve()
+        except FileNotFoundError:
+            resolved = Path(path)
+        self._state.owned_tree_roots.add(str(resolved))
+
+    def record_managed_json(self, path: Path) -> None:
+        try:
+            resolved = path.resolve()
+        except FileNotFoundError:
+            resolved = path
+        self._state.managed_json_paths.add(str(resolved))
+        self.record_config_rollback(path, created_if_absent=False)
+
+    def record_merged_file(
+        self,
+        path: Path,
+        *,
+        created_if_absent: bool,
+        managed_block_id: str | None = None,
+    ) -> None:
+        try:
+            resolved = path.resolve()
+        except FileNotFoundError:
+            resolved = path
+        entry = {
+            "path": str(resolved),
+            "created_if_absent": bool(created_if_absent),
+        }
+        if managed_block_id:
+            entry["managed_block_id"] = str(managed_block_id)
+        self._state.merged_files[str(resolved)] = entry
+        if not managed_block_id:
+            self.record_config_rollback(path, created_if_absent=created_if_absent)
+
+    def record_generated_from_template(self, path: Path) -> None:
+        try:
+            resolved = path.resolve()
+        except FileNotFoundError:
+            resolved = path
+        self._state.generated_from_template_if_absent.add(str(resolved))
+
+    def record_host_visible_entry(self, path: Path) -> None:
+        try:
+            resolved = str(path.resolve())
+        except FileNotFoundError:
+            resolved = str(path)
+        if resolved not in self._state.host_visible_entry_paths:
+            self._state.host_visible_entry_paths.append(resolved)
+
+    def record_runtime_root(self, path: Path | str) -> None:
+        try:
+            resolved = Path(path).resolve()
+        except FileNotFoundError:
+            resolved = Path(path)
+        self._state.runtime_roots.add(str(resolved))
+
+    def record_compatibility_root(self, path: Path | str) -> None:
+        try:
+            resolved = Path(path).resolve()
+        except FileNotFoundError:
+            resolved = Path(path)
+        self._state.compatibility_roots.add(str(resolved))
+
+    def record_sidecar_root(self, path: Path | str) -> None:
+        try:
+            resolved = Path(path).resolve()
+        except FileNotFoundError:
+            resolved = Path(path)
+        self._state.sidecar_roots.add(str(resolved))
+
+    def record_config_rollback(
+        self,
+        path: Path | str,
+        *,
+        created_if_absent: bool,
+        managed_key: str = "vibeskills",
+    ) -> None:
+        try:
+            resolved = Path(path).resolve()
+        except FileNotFoundError:
+            resolved = Path(path)
+        entry = {
+            "path": str(resolved),
+            "created_if_absent": bool(created_if_absent),
+            "managed_key": managed_key,
+        }
+        if entry not in self._state.config_rollbacks:
+            self._state.config_rollbacks.append(entry)
+
+    def record_legacy_cleanup_candidate(self, path: Path | str) -> None:
+        try:
+            resolved = Path(path).resolve()
+        except FileNotFoundError:
+            resolved = Path(path)
+        self._state.legacy_cleanup_candidates.add(str(resolved))
+
+    def materialization_state(self) -> MaterializationLedgerState:
+        state = self._state
+        return MaterializationLedgerState(
+            created_paths=set(state.created_paths),
+            owned_tree_roots=set(state.owned_tree_roots),
+            managed_json_paths=set(state.managed_json_paths),
+            merged_files=dict(state.merged_files),
+            generated_from_template_if_absent=set(state.generated_from_template_if_absent),
+            host_visible_entry_paths=list(state.host_visible_entry_paths),
+            runtime_roots=set(state.runtime_roots),
+            compatibility_roots=set(state.compatibility_roots),
+            sidecar_roots=set(state.sidecar_roots),
+            config_rollbacks=list(state.config_rollbacks),
+            legacy_cleanup_candidates=set(state.legacy_cleanup_candidates),
+        )
+
 
 LEGACY_VIBE_WRAPPER_IDS = ("vibe-want", "vibe-how", "vibe-do")
 RETIRED_DISCOVERABLE_ENTRY_IDS = (
@@ -128,13 +246,14 @@ def copy_command_tree_with_public_vibe_entries(
     entry_surface,
     *,
     target_root: Path,
+    ledger: InstallLedgerRecorder,
 ) -> None:
     assert_local_destination(dst_root, target_root=target_root)
     if not src_root.exists():
         return
 
     dst_root.mkdir(parents=True, exist_ok=True)
-    track_created_path(dst_root)
+    ledger.track_created_path(dst_root)
     for child in sorted(src_root.iterdir(), key=lambda item: item.name):
         if should_skip_host_visible_command_source(child, entry_surface):
             continue
@@ -144,11 +263,11 @@ def copy_command_tree_with_public_vibe_entries(
                 child,
                 target,
                 target_root=target_root,
-                track_created_path=track_created_path,
-                record_owned_tree_root=record_owned_tree_root,
+                track_created_path=ledger.track_created_path,
+                record_owned_tree_root=ledger.record_owned_tree_root,
             )
         else:
-            copy_file(child, target, target_root=target_root, track_created_path=track_created_path)
+            copy_file(child, target, target_root=target_root, track_created_path=ledger.track_created_path)
 
 
 def build_closed_ready_failure_message(adapter: dict[str, object], closure: dict[str, object]) -> str:
@@ -174,120 +293,6 @@ def build_closed_ready_failure_message(adapter: dict[str, object], closure: dict
         f"(got '{closure_state}'). "
         "Managed bridge surfaces were not materialized correctly; re-run install to refresh host settings and entry wrappers."
     )
-
-
-def reset_ledger_state() -> None:
-    for key, value in ledger_state.items():
-        if isinstance(value, set):
-            value.clear()
-        elif isinstance(value, list):
-            value.clear()
-        else:
-            ledger_state[key] = type(value)()
-
-
-def track_created_path(path: Path | str) -> None:
-    try:
-        resolved = Path(path).resolve()
-    except FileNotFoundError:
-        resolved = Path(path)
-    ledger_state["created_paths"].add(str(resolved))
-
-
-def record_owned_tree_root(path: Path | str) -> None:
-    try:
-        resolved = Path(path).resolve()
-    except FileNotFoundError:
-        resolved = Path(path)
-    ledger_state["owned_tree_roots"].add(str(resolved))
-
-
-def record_managed_json(path: Path) -> None:
-    try:
-        resolved = path.resolve()
-    except FileNotFoundError:
-        resolved = path
-    ledger_state["managed_json_paths"].add(str(resolved))
-    record_config_rollback(path, created_if_absent=False)
-
-
-def record_merged_file(path: Path, *, created_if_absent: bool, managed_block_id: str | None = None) -> None:
-    try:
-        resolved = path.resolve()
-    except FileNotFoundError:
-        resolved = path
-    entry = {
-        "path": str(resolved),
-        "created_if_absent": bool(created_if_absent),
-    }
-    if managed_block_id:
-        entry["managed_block_id"] = str(managed_block_id)
-    ledger_state["merged_files"][str(resolved)] = entry
-    if not managed_block_id:
-        record_config_rollback(path, created_if_absent=created_if_absent)
-
-
-def record_generated_from_template(path: Path) -> None:
-    try:
-        resolved = path.resolve()
-    except FileNotFoundError:
-        resolved = path
-    ledger_state["template_generated"].add(str(resolved))
-
-
-def record_host_visible_entry(path: Path) -> None:
-    try:
-        resolved = str(path.resolve())
-    except FileNotFoundError:
-        resolved = str(path)
-    if resolved not in ledger_state["host_visible_entry_paths"]:
-        ledger_state["host_visible_entry_paths"].append(resolved)
-
-
-def record_runtime_root(path: Path | str) -> None:
-    try:
-        resolved = Path(path).resolve()
-    except FileNotFoundError:
-        resolved = Path(path)
-    ledger_state["runtime_roots"].add(str(resolved))
-
-
-def record_compatibility_root(path: Path | str) -> None:
-    try:
-        resolved = Path(path).resolve()
-    except FileNotFoundError:
-        resolved = Path(path)
-    ledger_state["compatibility_roots"].add(str(resolved))
-
-
-def record_sidecar_root(path: Path | str) -> None:
-    try:
-        resolved = Path(path).resolve()
-    except FileNotFoundError:
-        resolved = Path(path)
-    ledger_state["sidecar_roots"].add(str(resolved))
-
-
-def record_config_rollback(path: Path | str, *, created_if_absent: bool, managed_key: str = "vibeskills") -> None:
-    try:
-        resolved = Path(path).resolve()
-    except FileNotFoundError:
-        resolved = Path(path)
-    entry = {
-        "path": str(resolved),
-        "created_if_absent": bool(created_if_absent),
-        "managed_key": managed_key,
-    }
-    if entry not in ledger_state["config_rollbacks"]:
-        ledger_state["config_rollbacks"].append(entry)
-
-
-def record_legacy_cleanup_candidate(path: Path | str) -> None:
-    try:
-        resolved = Path(path).resolve()
-    except FileNotFoundError:
-        resolved = Path(path)
-    ledger_state["legacy_cleanup_candidates"].add(str(resolved))
 
 
 def parent_dir(path: Path | None) -> Path | None:
@@ -316,22 +321,6 @@ def skill_source_roots(repo_root: Path) -> list[Path]:
         if candidate not in roots:
             roots.append(candidate)
     return roots
-
-
-def materialization_state_from_ledger_state() -> MaterializationLedgerState:
-    return MaterializationLedgerState(
-        created_paths=set(ledger_state["created_paths"]),
-        owned_tree_roots=set(ledger_state["owned_tree_roots"]),
-        managed_json_paths=set(ledger_state["managed_json_paths"]),
-        merged_files=dict(ledger_state["merged_files"]),
-        generated_from_template_if_absent=set(ledger_state["template_generated"]),
-        host_visible_entry_paths=list(ledger_state["host_visible_entry_paths"]),
-        runtime_roots=set(ledger_state["runtime_roots"]),
-        compatibility_roots=set(ledger_state["compatibility_roots"]),
-        sidecar_roots=set(ledger_state["sidecar_roots"]),
-        config_rollbacks=list(ledger_state["config_rollbacks"]),
-        legacy_cleanup_candidates=set(ledger_state["legacy_cleanup_candidates"]),
-    )
 
 
 def desired_managed_skill_names(repo_root: Path, packaging: dict) -> set[str]:
@@ -369,6 +358,8 @@ def prune_legacy_public_skill_dirs(
     target_root: Path,
     managed_skill_names: set[str],
     projected_skill_names: set[str],
+    *,
+    ledger: InstallLedgerRecorder,
 ) -> None:
     skills_root = target_root / "skills"
     if not skills_root.exists():
@@ -376,7 +367,7 @@ def prune_legacy_public_skill_dirs(
     for name in sorted(managed_skill_names - projected_skill_names - {"vibe"}):
         skill_root = skills_root / name
         if skill_root.is_dir():
-            record_legacy_cleanup_candidate(skill_root)
+            ledger.record_legacy_cleanup_candidate(skill_root)
             shutil.rmtree(skill_root)
 
 
@@ -423,9 +414,10 @@ def _is_installer_owned_wrapper_cleanup_candidate(
     target_root: Path,
     candidate: Path,
     previous_install_ledger: dict | None,
+    created_paths: set[Path | str],
 ) -> bool:
     resolved_candidate = candidate.resolve(strict=False)
-    for raw_path in ledger_state["created_paths"]:
+    for raw_path in created_paths:
         current_created = _resolve_ledger_path_within_target(target_root, raw_path)
         if current_created is None:
             continue
@@ -520,7 +512,11 @@ def prune_known_legacy_wrapper_paths(
     host_id: str,
     current_wrapper_paths: list[Path],
     previous_install_ledger: dict | None = None,
+    *,
+    ledger: InstallLedgerRecorder | None = None,
 ) -> None:
+    if ledger is None:
+        ledger = InstallLedgerRecorder()
     current_paths = {
         path.resolve(strict=False)
         for path in current_wrapper_paths
@@ -534,9 +530,14 @@ def prune_known_legacy_wrapper_paths(
         resolved = candidate.resolve(strict=False)
         if resolved in current_paths or not resolved.exists():
             continue
-        if not _is_installer_owned_wrapper_cleanup_candidate(target_root, resolved, previous_install_ledger):
+        if not _is_installer_owned_wrapper_cleanup_candidate(
+            target_root,
+            resolved,
+            previous_install_ledger,
+            ledger.created_paths,
+        ):
             continue
-        record_legacy_cleanup_candidate(resolved)
+        ledger.record_legacy_cleanup_candidate(resolved)
         _remove_path_and_empty_parents(
             resolved,
             target_root=target_root,
@@ -549,7 +550,11 @@ def prune_retired_discoverable_wrapper_paths(
     entry_surface,
     current_wrapper_paths: list[Path],
     previous_install_ledger: dict | None = None,
+    *,
+    ledger: InstallLedgerRecorder | None = None,
 ) -> None:
+    if ledger is None:
+        ledger = InstallLedgerRecorder()
     retired_entry_ids = retired_discoverable_entry_ids(entry_surface)
     if not retired_entry_ids:
         return
@@ -567,9 +572,14 @@ def prune_retired_discoverable_wrapper_paths(
         resolved = candidate.resolve(strict=False)
         if resolved in current_paths or not resolved.exists():
             continue
-        if not _is_installer_owned_wrapper_cleanup_candidate(target_root, resolved, previous_install_ledger):
+        if not _is_installer_owned_wrapper_cleanup_candidate(
+            target_root,
+            resolved,
+            previous_install_ledger,
+            ledger.created_paths,
+        ):
             continue
-        record_legacy_cleanup_candidate(resolved)
+        ledger.record_legacy_cleanup_candidate(resolved)
         _remove_path_and_empty_parents(
             resolved,
             target_root=target_root,
@@ -613,8 +623,13 @@ def install_runtime_core(
     allow_fallback: bool,
     adapter: dict,
     *,
+    ledger: InstallLedgerRecorder,
     previous_install_ledger: dict | None = None,
 ):
+    track_created_path = ledger.track_created_path
+    record_owned_tree_root = ledger.record_owned_tree_root
+    record_runtime_root = ledger.record_runtime_root
+    record_compatibility_root = ledger.record_compatibility_root
     packaging = attach_local_catalog_descriptor(repo_root, resolve_runtime_core_packaging(repo_root, profile))
     excluded_skill_names = excluded_bundled_skill_names(packaging)
     skill_inventory = load_managed_skill_inventory(packaging)
@@ -662,6 +677,7 @@ def install_runtime_core(
                     dst_root,
                     entry_surface,
                     target_root=runtime_root,
+                    ledger=ledger,
                 )
             else:
                 copy_tree(
@@ -731,7 +747,12 @@ def install_runtime_core(
         derive_managed_skill_names_from_ledger(runtime_root, previous_install_ledger),
         projected_skill_names | {"vibe"},
     )
-    prune_legacy_public_skill_dirs(runtime_root, current_managed_skill_names, projected_skill_names)
+    prune_legacy_public_skill_dirs(
+        runtime_root,
+        current_managed_skill_names,
+        projected_skill_names,
+        ledger=ledger,
+    )
     for name in projected_skill_names:
         projected_root = runtime_root / "skills" / name
         if projected_root.exists():
@@ -836,6 +857,7 @@ def install_claude_guidance_payload(
     host_bridge_root: Path,
     desired_shared_runtime_root: Path,
     runtime_layout_mode: str,
+    ledger: InstallLedgerRecorder,
 ):
     install_claude_managed_settings(
         repo_root,
@@ -844,9 +866,9 @@ def install_claude_guidance_payload(
         host_bridge_root=host_bridge_root,
         desired_shared_runtime_root=desired_shared_runtime_root,
         runtime_layout_mode=runtime_layout_mode,
-        track_created_path=track_created_path,
-        record_managed_json=record_managed_json,
-        record_merged_file=record_merged_file,
+        track_created_path=ledger.track_created_path,
+        record_managed_json=ledger.record_managed_json,
+        record_merged_file=ledger.record_merged_file,
     )
     return
 
@@ -896,7 +918,14 @@ def main(argv: list[str] | None = None):
             + ", ".join(f"--{name.replace('_', '-')}" for name in missing_required)
         )
 
-    reset_ledger_state()
+    ledger = InstallLedgerRecorder()
+    track_created_path = ledger.track_created_path
+    record_owned_tree_root = ledger.record_owned_tree_root
+    record_managed_json = ledger.record_managed_json
+    record_merged_file = ledger.record_merged_file
+    record_generated_from_template = ledger.record_generated_from_template
+    record_host_visible_entry = ledger.record_host_visible_entry
+    record_sidecar_root = ledger.record_sidecar_root
 
     repo_root = Path(args.repo_root).resolve()
     original_target_root = Path(args.target_root).absolute()
@@ -933,6 +962,7 @@ def main(argv: list[str] | None = None):
         args.profile,
         args.allow_external_skill_fallback,
         adapter,
+        ledger=ledger,
         previous_install_ledger=previous_install_ledger,
     )
     runtime_entry_surface = None
@@ -942,7 +972,13 @@ def main(argv: list[str] | None = None):
 
     def copy_runtime_core_mode_tree(src: Path, dst: Path) -> None:
         if src == repo_root / "commands" and runtime_entry_surface is not None:
-            copy_command_tree_with_public_vibe_entries(src, dst, runtime_entry_surface, target_root=target_root)
+            copy_command_tree_with_public_vibe_entries(
+                src,
+                dst,
+                runtime_entry_surface,
+                target_root=target_root,
+                ledger=ledger,
+            )
             return
         copy_tree(
             src,
@@ -992,6 +1028,7 @@ def main(argv: list[str] | None = None):
                 host_bridge_root=host_bridge_root,
                 desired_shared_runtime_root=desired_shared_runtime_root,
                 runtime_layout_mode=runtime_layout_mode,
+                ledger=ledger,
             )
         elif adapter["id"] == "cursor":
             pass
@@ -1022,13 +1059,20 @@ def main(argv: list[str] | None = None):
         surface=dict(packaging.get("public_skill_surface") or {}),
     )
     prune_previously_managed_wrapper_paths(target_root, previous_install_ledger, host_visible_entry_paths)
-    prune_known_legacy_wrapper_paths(target_root, adapter["id"], host_visible_entry_paths, previous_install_ledger)
+    prune_known_legacy_wrapper_paths(
+        target_root,
+        adapter["id"],
+        host_visible_entry_paths,
+        previous_install_ledger,
+        ledger=ledger,
+    )
     if entry_surface is not None:
         prune_retired_discoverable_wrapper_paths(
             target_root,
             entry_surface,
             host_visible_entry_paths,
             previous_install_ledger,
+            ledger=ledger,
         )
     if discoverable_entry_surface and adapter.get("discoverable_entries") and not host_visible_entry_paths:
         raise SystemExit(
@@ -1081,7 +1125,7 @@ def main(argv: list[str] | None = None):
     record_sidecar_root(target_root / ".vibeskills")
     write_install_ledger(
         plan=install_plan,
-        state=materialization_state_from_ledger_state(),
+        state=ledger.materialization_state(),
         external_fallback_used=external_used,
         timestamp=datetime.now(timezone.utc).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
